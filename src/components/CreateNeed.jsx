@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { auth, db } from '../firebase/config';
+import { auth, db, functions } from '../firebase/config';
 import { collection, addDoc } from 'firebase/firestore';
-import { analyzeNeedWithAI } from '../utils/gemini';
+import { httpsCallable } from 'firebase/functions';
 
 const CreateNeed = ({ onClose }) => {
   const [title, setTitle] = useState('');
@@ -14,21 +14,27 @@ const CreateNeed = ({ onClose }) => {
   const [impactEstimate, setImpactEstimate] = useState(0);
   const [reasoning, setReasoning] = useState([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [aiAnalyzed, setAiAnalyzed] = useState(false);
   const user = auth.currentUser;
 
   const handleAnalyze = async () => {
     setIsAnalyzing(true);
-    const result = await analyzeNeedWithAI(description);
-    setIsAnalyzing(false);
-    if (result && !result.error) {
-      setTitle(result.title || title);
-      setUrgency(result.urgency || urgency);
-      setRequiredSkills(result.requiredSkills || requiredSkills);
-      setRequiredVolunteers(result.requiredVolunteers || requiredVolunteers);
-      setPriorityScore(result.priority_score || priorityScore);
-      setImpactEstimate(result.impact_estimate || impactEstimate);
-      setReasoning(result.reasoning || reasoning);
+    const analyzeNeed = httpsCallable(functions, 'analyzeNeed');
+    try {
+      const result = await analyzeNeed({ description });
+      const data = result.data;
+      setTitle(data.title || title);
+      setUrgency(data.urgency || urgency);
+      setRequiredSkills(data.required_skills || requiredSkills);
+      setRequiredVolunteers(data.required_volunteers || requiredVolunteers);
+      setPriorityScore(data.priority_score || priorityScore);
+      setImpactEstimate(data.impact_estimate || impactEstimate);
+      setReasoning(data.reasoning || reasoning);
+      setAiAnalyzed(true);
+    } catch (error) {
+      console.error("Error analyzing with AI:", error);
     }
+    setIsAnalyzing(false);
   };
 
   const handleSubmit = async (e) => {
@@ -40,12 +46,13 @@ const CreateNeed = ({ onClose }) => {
           description,
           location,
           urgency,
-          requiredSkills,
-          requiredVolunteers,
-          priorityScore,
-          impactEstimate,
+          required_skills: requiredSkills,
+          required_volunteers: requiredVolunteers,
+          priority_score: priorityScore,
+          impact_estimate: impactEstimate,
           reasoning,
           status: 'open',
+          assignedVolunteers: [],
           createdBy: user.uid,
           createdAt: new Date(),
         });
@@ -63,85 +70,63 @@ const CreateNeed = ({ onClose }) => {
         <form onSubmit={handleSubmit}>
           <div className="mb-4">
             <label className="block text-gray-700">Description</label>
-            <textarea
-              className="w-full px-3 py-2 border rounded-lg"
-              rows="4"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            ></textarea>
+            <textarea className="w-full px-3 py-2 border rounded-lg" rows="4" value={description} onChange={(e) => setDescription(e.target.value)}></textarea>
           </div>
           <div className="mb-4">
-            <button
-              type="button"
-              onClick={handleAnalyze}
-              className="w-full bg-purple-500 text-white py-2 rounded-lg hover:bg-purple-600 disabled:bg-purple-300"
-              disabled={isAnalyzing}
-            >
-              {isAnalyzing ? 'Analyzing...' : 'Analyze with AI'}
+            <button type="button" onClick={handleAnalyze} className="w-full bg-purple-500 text-white py-2 rounded-lg hover:bg-purple-600 disabled:bg-purple-300" disabled={isAnalyzing || !description}>
+              {isAnalyzing ? 'Analyzing...' : 'Analyze with Gemini AI'}
             </button>
           </div>
+
+          {aiAnalyzed && (
+            <div className="p-4 mb-4 bg-purple-50 border border-purple-200 rounded-lg">
+              <h3 className="text-lg font-bold mb-2 flex items-center">AI Insights <span className="ml-2 px-2 py-0.5 text-xs font-semibold bg-purple-200 text-purple-800 rounded-full">Powered by Google Gemini</span></h3>
+              <div className="grid grid-cols-2 gap-4 mb-4">
+                  <div className="text-center">
+                      <div className="text-4xl font-bold text-purple-600">{priorityScore}</div>
+                      <div className="text-sm text-gray-600">Priority Score</div>
+                  </div>
+                  <div className="text-center">
+                      <div className="text-4xl font-bold text-purple-600">{impactEstimate}</div>
+                      <div className="text-sm text-gray-600">Impact Estimate</div>
+                  </div>
+              </div>
+              <div>
+                  <h4 className="font-bold">Reasoning:</h4>
+                  <ul className="list-disc list-inside text-sm text-gray-700">
+                      {reasoning.map((r, i) => <li key={i}>{r}</li>)}
+                  </ul>
+              </div>
+            </div>
+          )}
+
           <div className="mb-4">
-            <label className="block text-gray-700">Title</label>
-            <input
-              type="text"
-              className="w-full px-3 py-2 border rounded-lg"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
+            <label className="block text-gray-700 flex items-center">Title {aiAnalyzed && <span className="ml-2 text-xs font-semibold bg-green-200 text-green-800 px-2 py-0.5 rounded-full">AI-suggested</span>}</label>
+            <input type="text" className="w-full px-3 py-2 border rounded-lg" value={title} onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="mb-4">
             <label className="block text-gray-700">Location</label>
-            <input
-              type="text"
-              className="w-full px-3 py-2 border rounded-lg"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-            />
+            <input type="text" className="w-full px-3 py-2 border rounded-lg" value={location} onChange={(e) => setLocation(e.target.value)} />
           </div>
           <div className="mb-4">
-            <label className="block text-gray-700">Urgency</label>
-            <select
-              className="w-full px-3 py-2 border rounded-lg"
-              value={urgency}
-              onChange={(e) => setUrgency(e.target.value)}
-            >
+            <label className="block text-gray-700 flex items-center">Urgency {aiAnalyzed && <span className="ml-2 text-xs font-semibold bg-green-200 text-green-800 px-2 py-0.5 rounded-full">AI-suggested</span>}</label>
+            <select className="w-full px-3 py-2 border rounded-lg" value={urgency} onChange={(e) => setUrgency(e.target.value)}>
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
             </select>
           </div>
           <div className="mb-4">
-            <label className="block text-gray-700">Required Skills (comma-separated)</label>
-            <input
-              type="text"
-              className="w-full px-3 py-2 border rounded-lg"
-              value={requiredSkills.join(', ')}
-              onChange={(e) => setRequiredSkills(e.target.value.split(', ').map(skill => skill.trim()))}
-            />
+            <label className="block text-gray-700 flex items-center">Required Skills (comma-separated) {aiAnalyzed && <span className="ml-2 text-xs font-semibold bg-green-200 text-green-800 px-2 py-0.5 rounded-full">AI-suggested</span>}</label>
+            <input type="text" className="w-full px-3 py-2 border rounded-lg" value={requiredSkills.join(', ')} onChange={(e) => setRequiredSkills(e.target.value.split(', ').map(skill => skill.trim()))} />
           </div>
           <div className="mb-4">
-            <label className="block text-gray-700">Required Volunteers</label>
-            <input
-              type="number"
-              className="w-full px-3 py-2 border rounded-lg"
-              value={requiredVolunteers}
-              onChange={(e) => setRequiredVolunteers(parseInt(e.target.value, 10))}
-            />
+            <label className="block text-gray-700 flex items-center">Required Volunteers {aiAnalyzed && <span className="ml-2 text-xs font-semibold bg-green-200 text-green-800 px-2 py-0.5 rounded-full">AI-suggested</span>}</label>
+            <input type="number" className="w-full px-3 py-2 border rounded-lg" value={requiredVolunteers} onChange={(e) => setRequiredVolunteers(parseInt(e.target.value, 10))} />
           </div>
           <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="mr-4 bg-gray-500 text-white py-2 px-4 rounded-lg hover:bg-gray-600"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="bg-blue-500 text-white py-2 px-4 rounded-lg hover:bg-blue-600"
-            >
-              Create Need
-            </button>
+            <button type="button" onClick={onClose} className="mr-4 bg-gray-500 text-white py-2 px-4 rounded-lg hover:bg-gray-600">Cancel</button>
+            <button type="submit" className="bg-blue-500 text-white py-2 px-4 rounded-lg hover:bg-blue-600">Create Need</button>
           </div>
         </form>
       </div>
